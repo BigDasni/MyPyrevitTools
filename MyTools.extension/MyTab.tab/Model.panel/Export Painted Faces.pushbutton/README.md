@@ -41,13 +41,17 @@ For Revit Split Face regions, the exporter reads `Face.GetRegions()` and exports
    - DXF boundaries only, recommended for Rhino editing
    - OBJ mesh only, triangulated reference
    - both DXF and OBJ
-4. Pick an output folder.
-5. Enter a file name.
-6. Open the DXF in Rhino for boundary editing, or OBJ only as mesh reference.
+4. Choose surface offset:
+   - Offset along face normal 2 mm, recommended to avoid coplanar render flicker
+   - No offset
+5. Pick an output folder.
+6. Enter a file name.
+7. Open the DXF in Rhino for boundary editing, or OBJ only as mesh reference.
 
 ## Notes
 
 - Coordinates are exported in millimeters.
+- Optional 2 mm offset moves exported boundaries and OBJ vertices along each Revit face normal to avoid z-fighting when the paint skin is placed over the original model.
 - Each painted Revit face edge loop becomes a closed 3D polyline in the DXF.
 - Each painted Revit face becomes a triangulated mesh group in the OBJ.
 - Split Face regions are exported as separate boundaries instead of one large host face.

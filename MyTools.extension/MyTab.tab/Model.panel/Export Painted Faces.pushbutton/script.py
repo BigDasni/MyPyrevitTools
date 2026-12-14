@@ -14,8 +14,10 @@ from Autodesk.Revit.DB import (
     FilteredElementCollector,
     GeometryInstance,
     Options,
+    PlanarFace,
     Solid,
     Transform,
+    UV,
     ViewDetailLevel,
 )
 from Autodesk.Revit.Exceptions import OperationCanceledException
@@ -27,6 +29,7 @@ uidoc = revit.uidoc
 
 MM_PER_FOOT = 304.8
 MIN_FACE_AREA = 1e-9
+DEFAULT_OFFSET_MM = 2.0
 
 
 class ExportError(Exception):
@@ -46,13 +49,14 @@ class MaterialInfo(object):
 class FaceMesh(object):
     """Export data for one painted Revit face."""
 
-    def __init__(self, element_id, element_name, category_name, material_key, material_name, material_source, triangles, boundary_loops, area):
+    def __init__(self, element_id, element_name, category_name, material_key, material_name, material_source, offset_mm, triangles, boundary_loops, area):
         self.element_id = element_id
         self.element_name = element_name
         self.category_name = category_name
         self.material_key = material_key
         self.material_name = material_name
         self.material_source = material_source
+        self.offset_mm = offset_mm
         self.triangles = triangles
         self.boundary_loops = boundary_loops
         self.area = area
@@ -169,13 +173,39 @@ def get_face_material_id(element_id, face, is_split_region):
     return None, None
 
 
-def transform_point(point, transform):
+def transform_point(point, transform, offset_vector_mm=None):
     """Transform a Revit XYZ point and convert feet to millimeters."""
     try:
         point = transform.OfPoint(point)
     except Exception:
         pass
-    return (point.X * MM_PER_FOOT, point.Y * MM_PER_FOOT, point.Z * MM_PER_FOOT)
+    exported = (point.X * MM_PER_FOOT, point.Y * MM_PER_FOOT, point.Z * MM_PER_FOOT)
+    if offset_vector_mm:
+        return (
+            exported[0] + offset_vector_mm[0],
+            exported[1] + offset_vector_mm[1],
+            exported[2] + offset_vector_mm[2]
+        )
+    return exported
+
+
+def get_face_offset_vector_mm(face, transform, offset_mm):
+    """Return an offset vector in exported millimeter coordinates."""
+    if offset_mm <= 0:
+        return None
+
+    try:
+        if isinstance(face, PlanarFace):
+            normal = face.FaceNormal
+        else:
+            bbox = face.GetBoundingBox()
+            u = (bbox.Min.U + bbox.Max.U) / 2.0
+            v = (bbox.Min.V + bbox.Max.V) / 2.0
+            normal = face.ComputeNormal(UV(u, v))
+        normal = transform.OfVector(normal).Normalize()
+        return (normal.X * offset_mm, normal.Y * offset_mm, normal.Z * offset_mm)
+    except Exception:
+        return None
 
 
 def points_close(point_a, point_b, tolerance):
@@ -187,15 +217,15 @@ def points_close(point_a, point_b, tolerance):
     )
 
 
-def triangulate_face(face, transform):
+def triangulate_face(face, transform, offset_vector_mm):
     """Triangulate one Revit face into OBJ-ready triangle coordinate tuples."""
     mesh = face.Triangulate()
     triangles = []
     for index in range(mesh.NumTriangles):
         tri = mesh.get_Triangle(index)
-        p0 = transform_point(tri.get_Vertex(0), transform)
-        p1 = transform_point(tri.get_Vertex(1), transform)
-        p2 = transform_point(tri.get_Vertex(2), transform)
+        p0 = transform_point(tri.get_Vertex(0), transform, offset_vector_mm)
+        p1 = transform_point(tri.get_Vertex(1), transform, offset_vector_mm)
+        p2 = transform_point(tri.get_Vertex(2), transform, offset_vector_mm)
         triangles.append((p0, p1, p2))
     return triangles
 
@@ -212,7 +242,7 @@ def curve_points_on_face(edge, face):
         return [curve.GetEndPoint(0), curve.GetEndPoint(1)]
 
 
-def extract_face_boundary_loops(face, transform):
+def extract_face_boundary_loops(face, transform, offset_vector_mm):
     """Extract painted face edge loops as closed 3D polylines in millimeters."""
     loops = []
     for edge_loop in face.EdgeLoops:
@@ -220,7 +250,7 @@ def extract_face_boundary_loops(face, transform):
         for edge in edge_loop:
             curve_points = curve_points_on_face(edge, face)
             for point in curve_points:
-                exported = transform_point(point, transform)
+                exported = transform_point(point, transform, offset_vector_mm)
                 if not points or not points_close(points[-1], exported, 0.001):
                     points.append(exported)
 
@@ -338,6 +368,24 @@ def choose_export_format():
     return "both"
 
 
+def choose_offset_mm():
+    """Ask whether exported paint faces should be nudged off the host surface."""
+    options = [
+        "Offset along face normal 2 mm (recommended to avoid render flicker)",
+        "No offset"
+    ]
+    picked = forms.SelectFromList.show(
+        options,
+        title="Export Painted Faces - Surface Offset",
+        button_name="Continue"
+    )
+    if not picked:
+        script.exit()
+    if picked.startswith("Offset"):
+        return DEFAULT_OFFSET_MM
+    return 0.0
+
+
 def choose_output_paths():
     """Ask for output folder and base filename."""
     folder = forms.pick_folder(title="Choose export folder")
@@ -374,7 +422,7 @@ def make_geometry_options():
     return options
 
 
-def collect_painted_faces(elements, include_mesh):
+def collect_painted_faces(elements, include_mesh, offset_mm):
     """Collect all painted faces and convert them to export data."""
     options = make_geometry_options()
     material_cache = {}
@@ -410,11 +458,13 @@ def collect_painted_faces(elements, include_mesh):
                             continue
 
                         material_info = get_material_info(material_id, material_cache)
-                        boundary_loops = extract_face_boundary_loops(face, transform)
+                        offset_vector_mm = get_face_offset_vector_mm(face, transform, offset_mm)
+                        actual_offset_mm = offset_mm if offset_vector_mm else 0.0
+                        boundary_loops = extract_face_boundary_loops(face, transform, offset_vector_mm)
                         if not boundary_loops:
                             skipped_faces += 1
                             continue
-                        triangles = triangulate_face(face, transform) if include_mesh else []
+                        triangles = triangulate_face(face, transform, offset_vector_mm) if include_mesh else []
                         if include_mesh and not triangles:
                             skipped_faces += 1
                             continue
@@ -426,6 +476,7 @@ def collect_painted_faces(elements, include_mesh):
                             material_info.key,
                             material_info.name,
                             material_source,
+                            actual_offset_mm,
                             triangles,
                             boundary_loops,
                             face.Area
@@ -560,6 +611,7 @@ def write_summary(csv_path, face_meshes):
             "material",
             "material_layer",
             "material_source",
+            "offset_mm",
             "boundary_loop_count",
             "triangle_count",
             "area_m2"
@@ -572,6 +624,7 @@ def write_summary(csv_path, face_meshes):
                 face_mesh.material_name.encode("utf-8"),
                 face_mesh.material_key,
                 face_mesh.material_source,
+                "{:.1f}".format(face_mesh.offset_mm),
                 len(face_mesh.boundary_loops),
                 len(face_mesh.triangles),
                 "{:.6f}".format(face_mesh.area * 0.09290304)
@@ -581,6 +634,7 @@ def write_summary(csv_path, face_meshes):
 def main():
     scope = choose_scope()
     export_format = choose_export_format()
+    offset_mm = choose_offset_mm()
     elements = collect_candidate_elements(scope)
     if not elements:
         raise ExportError("No candidate elements found.")
@@ -589,7 +643,7 @@ def main():
 
     include_mesh = export_format in ("obj", "both")
     include_dxf = export_format in ("dxf", "both")
-    face_meshes, material_cache, checked_faces, skipped_faces, skipped_elements = collect_painted_faces(elements, include_mesh)
+    face_meshes, material_cache, checked_faces, skipped_faces, skipped_elements = collect_painted_faces(elements, include_mesh, offset_mm)
     if not face_meshes:
         raise ExportError(
             "No painted faces found.\n\n"
@@ -627,6 +681,7 @@ def main():
         "Boundary loops: {}".format(loop_count),
         "Triangles: {}".format(triangle_count if include_mesh else "not exported"),
         "Materials: {}".format(len(material_infos)),
+        "Surface offset: {:.1f} mm".format(offset_mm),
         "Skipped faces: {}".format(skipped_faces),
         "Skipped elements: {}".format(skipped_elements),
         "",

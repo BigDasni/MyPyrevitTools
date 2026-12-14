@@ -1,8 +1,8 @@
 # MyPyrevitTools (MyTab)
 
-This repository contains multiple custom pyRevit tools, primarily divided into seven main panels: **GreenBuilding**, **Data**, **Views edit**, **Sheet**, **Rooms**, **Model**, and **Line Work**. These panels provide functionalities for calculating window areas for green building daily energy saving indicators, bidirectional export and import of Revit parameters with external CSV spreadsheets, batch editing view data, batch management of sheet title blocks, automatic creation of spatial boundaries, exporting painted model face boundaries for Rhino/D5 workflows, and line geometry tools for closing open corners.
+This repository contains multiple custom pyRevit tools, primarily divided into eight main panels: **GreenBuilding**, **Data**, **Views edit**, **Sheet**, **Rooms**, **Model**, **Line Work**, and **Site**. These panels provide functionalities for calculating window areas for green building daily energy saving indicators, bidirectional export and import of Revit parameters with external CSV spreadsheets, batch editing view data, batch management of sheet title blocks, automatic creation of spatial boundaries, exporting painted model face boundaries for Rhino/D5 workflows, line geometry tools for closing open corners, and setting TW97 shared coordinates.
 
-此資料夾包含多個自訂的 pyRevit 工具，主要分為七大面板：**GreenBuilding**、**Data**、**Views edit**、**Sheet**、**Rooms**、**Model** 與 **Line Work**，分別提供綠建築日常節能指標檢核的開窗面積計算、Revit 參數與外部 CSV 表單的雙向匯出與匯入回寫功能、視圖資料批次編輯、圖紙圖框批次管理、空間邊界自動建立、模型 Paint / Split Face 邊界匯出，以及線段幾何工具（閉合開口轉角）。
+此資料夾包含多個自訂的 pyRevit 工具，主要分為八大面板：**GreenBuilding**、**Data**、**Views edit**、**Sheet**、**Rooms**、**Model**、**Line Work** 與 **Site**，分別提供綠建築日常節能指標檢核的開窗面積計算、Revit 參數與外部 CSV 表單的雙向匯出與匯入回寫功能、視圖資料批次編輯、圖紙圖框批次管理、空間邊界自動建立、模型 Paint / Split Face 邊界匯出，線段幾何工具（閉合開口轉角），以及 TW97 共享座標設定。
 
 ## 🛠️ 工具清單與功能說明 / Tool List and Features
 
@@ -22,7 +22,7 @@ This repository contains multiple custom pyRevit tools, primarily divided into s
 ### Data 面板工具 (CSV 資料匯出/匯入) / Data Panel Tools (CSV Export/Import)
 
 #### 2. Import Sheet CSV (自 CSV 批次回寫圖框參數 / Batch Update Titleblock Parameters from CSV)
-- **位置 / Location**: `MyTab` tab -> `Data` panel 
+- **位置 / Location**: `MyTab` tab -> `Data` panel -> `CSVTools` stack
 - **功能描述 / Description**:
   Updates parameters for Revit Sheets and Titleblocks from an external CSV file using a Unique Identifier for matching. It syncs the data back to the Revit project without relying on native Revit schedules.
   將外部編輯好的 CSV 表單資料，透過指定的**獨特碼 (Unique Identifier)** 進行比對，將整批資料回寫同步至 Revit 專案的「圖紙 (Views Sheet)」以及「圖紙上的圖框實體 (Title Block)」內部參數。
@@ -34,7 +34,7 @@ This repository contains multiple custom pyRevit tools, primarily divided into s
   - **Safe Transaction (安全防護機制)**: Built-in rollback functionality to prevent data corruption on errors.
 
 #### 3. Export Room CSV (匯出房間參數至 CSV / Export Room Parameters to CSV)
-- **位置 / Location**: `MyTab` tab -> `Data` panel -> `RoomTools` group
+- **位置 / Location**: `MyTab` tab -> `Data` panel -> `CSVTools` stack
 - **功能描述 / Description**:
   Collects placed Rooms in the model, allows users to select parameters to export (number, name, area, finishes, etc.), and generates a UTF-8 CSV file for easy editing in Excel.
   自動收集模型中已放置的房間 (Rooms)，讓使用者勾選欲匯出的參數，並將資料整理匯出為 CSV。
@@ -43,7 +43,7 @@ This repository contains multiple custom pyRevit tools, primarily divided into s
   - **Smart Pre-selection (智慧預選)**: Memorizes and pre-selects commonly used room parameter fields.
 
 #### 4. Import Room CSV (自 CSV 批次回寫房間參數 / Batch Update Room Parameters from CSV)
-- **位置 / Location**: `MyTab` tab -> `Data` panel -> `RoomTools` group
+- **位置 / Location**: `MyTab` tab -> `Data` panel -> `CSVTools` stack
 - **功能描述 / Description**:
   Reads externally modified room CSV files and updates room parameters (department, name, finishes, etc.) in Revit using a specified matching key (default is room number).
   讀取外部修改好的房間 CSV 檔案，使用指定的「對應鍵」將修改後的資料回寫至 Revit 的房間參數中。
@@ -85,7 +85,7 @@ This repository contains multiple custom pyRevit tools, primarily divided into s
 > Tools in this panel are displayed as a vertical stack in the Revit Ribbon.
 
 #### 5. Change TitleBlock (批次更換圖框 / Batch Change TitleBlock)
-- **位置 / Location**: `MyTab` tab -> `Sheet` panel
+- **位置 / Location**: `MyTab` tab -> `Sheet` panel -> `SheetTools` stack
 - **功能描述 / Description**:
   Batch change the TitleBlock Type for selected sheets. Uses `ChangeTypeId()` to preserve TitleBlock position and shared parameter values.
   批次更換所選圖紙的圖框類型 (TitleBlock Type)。使用 `ChangeTypeId()` 保留圖框位置與共用參數值。
@@ -96,7 +96,7 @@ This repository contains multiple custom pyRevit tools, primarily divided into s
   - **Smart Skip (智慧跳過)**: Skips sheets that already have the target TitleBlock applied.
 
 #### 7. Sync Viewport Pos (同步視圖位置 / Sync Viewport Position)
-- **位置 / Location**: `MyTab` tab -> `Sheet` panel
+- **位置 / Location**: `MyTab` tab -> `Sheet` panel -> `SheetTools` stack
 - **功能描述 / Description**:
   Uses a selected Viewport on the active sheet as the position reference, then batch-applies its XY center coordinate to matching Viewports on other selected sheets. Supports keyword search for filtering view names.
   以目前圖紙上選取的視圖 (Viewport) 位置為基準，批次將其 XY 中心座標套用至其他圖紙上的對應視圖。支援輸入關鍵字搜尋視圖名稱，適用於「YY Plan」、「XX Section」等命名規則的大量視圖對位。
