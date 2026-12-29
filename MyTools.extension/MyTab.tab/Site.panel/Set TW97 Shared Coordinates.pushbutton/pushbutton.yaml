@@ -1,4 +1,4 @@
 title: Set TW97
 author: CP
-tooltip: Set TW97 shared coordinates using Survey Point / ProjectLocation.
+tooltip: Pick a known model point and assign its TWD97 easting, northing, and elevation.
 context: doc-project

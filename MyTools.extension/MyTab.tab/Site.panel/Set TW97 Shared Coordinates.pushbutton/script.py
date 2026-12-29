@@ -6,10 +6,10 @@ Set TW97 Shared Coordinates
 以台灣 TWD97 二度分帶座標系統（X=Easting, Y=Northing）為輸入來源。
 
 工作邏輯：
-  1. 以 Internal Origin（XYZ.Zero）作為對應點
+  1. 在作用中的工作平面上鎖點選取已知測量點
   2. 將公尺單位的座標轉換為 Revit 內部單位 feet
   3. 角度以 DMS（度/分/秒）+ East/West 方向輸入，與 Revit Site 對話框格式一致
-  4. 呼叫 ProjectLocation.SetProjectPosition(XYZ.Zero, ProjectPosition(...))
+  4. 呼叫 ProjectLocation.SetProjectPosition() 將輸入座標指定給選取點
 
 注意：本工具僅修改座標設定，不移動任何模型幾何。
 
@@ -18,11 +18,8 @@ Set TW97 Shared Coordinates
     West → angle_rad = -abs(angle_rad)   ← Project North 在 True North 東側
     East → angle_rad = +abs(angle_rad)   ← Project North 在 True North 西側
 
-  ★ 若現場測試後發現方向相反，只需在 apply_project_position() 中
-    交換 East/West 的正負號即可。
-
 Author  : CP
-Version : 1.1
+Version : 1.2
 Revit   : 2024
 pyRevit : 4.8+
 """
@@ -35,12 +32,12 @@ clr.AddReference("RevitAPI")
 clr.AddReference("RevitAPIUI")
 from Autodesk.Revit.DB import (
     Transaction,
+    TransactionStatus,
     ProjectPosition,
     XYZ,
 )
-
-# ── pyRevit ────────────────────────────────────────────────────────────────
-from pyrevit import script
+from Autodesk.Revit.Exceptions import InvalidOperationException, OperationCanceledException
+from Autodesk.Revit.UI.Selection import ObjectSnapTypes
 
 # ── Windows Forms（多欄位輸入用）──────────────────────────────────────────
 clr.AddReference("System.Windows.Forms")
@@ -49,7 +46,8 @@ import System.Windows.Forms as WinForms
 import System.Drawing as Drawing
 
 # ── Revit 文件 ─────────────────────────────────────────────────────────────
-doc = __revit__.ActiveUIDocument.Document
+uidoc = __revit__.ActiveUIDocument
+doc = uidoc.Document
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -83,9 +81,12 @@ def parse_float(text, default=0.0, field_name=u"欄位"):
     if text == "":
         return default
     try:
-        return float(text)
+        value = float(text)
     except ValueError:
         raise ValueError(u"「{}」輸入不合法，請輸入數字：{}".format(field_name, text))
+    if math.isnan(value) or math.isinf(value):
+        raise ValueError(u"「{}」請輸入有限數值。".format(field_name))
+    return value
 
 
 def parse_int(text, default=0, field_name=u"欄位"):
@@ -146,7 +147,7 @@ class TW97InputForm(WinForms.Form):
       度（°）  分（'）  秒（"）  方向（East / West）
     """
 
-    def __init__(self):
+    def __init__(self, control_point):
         self.Text = "Set TW97 Shared Coordinates"
         self.Width = _FORM_W
         self.AutoSize = True
@@ -162,25 +163,28 @@ class TW97InputForm(WinForms.Form):
 
         self._controls = []  # 暫存，最後一次 Add
         y = 16
+        self._controls.append(_label(
+            u"已選模型點（內部座標，m）  X {:.3f}    Y {:.3f}    Z {:.3f}".format(
+                control_point.X / METERS_TO_FEET,
+                control_point.Y / METERS_TO_FEET,
+                control_point.Z / METERS_TO_FEET),
+            _PAD, y, w=_FORM_W - _PAD * 2 - 16))
+        y += _ROW_H
 
         # ── Easting ──────────────────────────────────────────────────────
         y = self._add_coord_row(y,
             label=u"TW97 Easting / X (m)",
-            attr="txt_easting",
-            default="328266.280")
+            attr="txt_easting")
 
         # ── Northing ─────────────────────────────────────────────────────
         y = self._add_coord_row(y,
             label=u"TW97 Northing / Y (m)",
-            attr="txt_northing",
-            default="2747439.616")
+            attr="txt_northing")
 
         # ── Elevation ────────────────────────────────────────────────────
         y = self._add_coord_row(y,
             label=u"Elevation / Z (m)",
-            attr="txt_elevation",
-            default="0",
-            hint=u"（空白預設 0）")
+            attr="txt_elevation")
 
         # ── 分隔線 ────────────────────────────────────────────────────────
         sep = WinForms.Label()
@@ -198,6 +202,15 @@ class TW97InputForm(WinForms.Form):
         lbl_section.Font = Drawing.Font("Segoe UI", 9, Drawing.FontStyle.Bold)
         self._controls.append(lbl_section)
         y += _ROW_H - 4
+
+        self.chk_keep_angle = WinForms.CheckBox()
+        self.chk_keep_angle.Text = u"沿用目前的專案北／真北角度"
+        self.chk_keep_angle.Location = Drawing.Point(_PAD, y)
+        self.chk_keep_angle.AutoSize = True
+        self.chk_keep_angle.Font = _FONT
+        self.chk_keep_angle.Checked = True
+        self._controls.append(self.chk_keep_angle)
+        y += _ROW_H
 
         # DMS 欄位
         x = _FIELD_X
@@ -228,16 +241,17 @@ class TW97InputForm(WinForms.Form):
         self.cmb_dir.DropDownStyle = WinForms.ComboBoxStyle.DropDownList
         self.cmb_dir.Items.Add("West")
         self.cmb_dir.Items.Add("East")
-        self.cmb_dir.SelectedIndex = 0   # 預設 West（台灣多數專案）
+        self.cmb_dir.SelectedIndex = 0
         self._controls.append(self.cmb_dir)
+        self.chk_keep_angle.CheckedChanged += self._on_keep_angle_changed
+        self._on_keep_angle_changed(None, None)
         y += _ROW_H + 4
 
         # ── 提示文字 ──────────────────────────────────────────────────────
         lbl_hint = WinForms.Label()
         lbl_hint.Text = (
-            u"※ 格式與 Revit「Location and Site」對話框相同。\n"
-            u"※ 以 Internal Origin 為對應點，不移動模型幾何。\n"
-            u"※ 完成後請以 Spot Coordinate 或 Survey Point 確認結果。"
+            u"輸入所選測量點的 TWD97 東距、北距與高程，單位為公尺。\n"
+            u"點選位置以目前工作平面為準，請確認它通過測量點。"
         )
         lbl_hint.Location = Drawing.Point(_PAD, y)
         lbl_hint.Width = _FORM_W - _PAD * 2 - 16
@@ -282,14 +296,15 @@ class TW97InputForm(WinForms.Form):
             tb.SelectionStart = 0
             tb.SelectionLength = 0
 
-    # ── 座標列輔助 ────────────────────────────────────────────────────────
-    def _add_coord_row(self, y, label, attr, default="", hint=""):
-        """加入一列「標籤 + TextBox（+ 小提示）」，回傳下一列的 y。"""
-        lbl = _label(label + (u"  " + hint if hint else ""), _PAD, y,
-                     w=_LBL_W + (80 if hint else 0))
-        self._controls.append(lbl)
+    def _on_keep_angle_changed(self, sender, e):
+        for field in (self.txt_deg, self.txt_min, self.txt_sec, self.cmb_dir):
+            field.Enabled = not self.chk_keep_angle.Checked
 
-        tb = _textbox(_FIELD_X + (80 if hint else 0), y, w=160, text=default)
+    # ── 座標列輔助 ────────────────────────────────────────────────────────
+    def _add_coord_row(self, y, label, attr):
+        """加入一列「標籤 + TextBox」，回傳下一列的 y。"""
+        self._controls.append(_label(label, _PAD, y))
+        tb = _textbox(_FIELD_X, y, w=160)
         setattr(self, attr, tb)
         self._controls.append(tb)
         return y + _ROW_H
@@ -305,10 +320,10 @@ class TW97InputForm(WinForms.Form):
 #  輸入驗證
 # ═══════════════════════════════════════════════════════════════════════════
 
-def validate_inputs(form):
+def validate_inputs(form, current_angle):
     """
     從表單讀取並驗證所有使用者輸入。
-    回傳 (easting_m, northing_m, elevation_m, angle_decimal_deg, direction_west)
+    回傳東距、北距、高程（公尺）及真北角度（弧度）。
     若驗證失敗則拋出 ValueError。
     """
     # 座標欄位
@@ -316,10 +331,15 @@ def validate_inputs(form):
         raise ValueError(u"TW97 Easting 不可為空白，請輸入數字。")
     if form.txt_northing.Text.strip() == "":
         raise ValueError(u"TW97 Northing 不可為空白，請輸入數字。")
+    if form.txt_elevation.Text.strip() == "":
+        raise ValueError(u"Elevation 不可為空白，請輸入數字（高程為零時請填 0）。")
 
     easting_m   = parse_float(form.txt_easting.Text,   field_name=u"TW97 Easting")
     northing_m  = parse_float(form.txt_northing.Text,  field_name=u"TW97 Northing")
-    elevation_m = parse_float(form.txt_elevation.Text, default=0.0, field_name=u"Elevation")
+    elevation_m = parse_float(form.txt_elevation.Text, field_name=u"Elevation")
+
+    if form.chk_keep_angle.Checked:
+        return easting_m, northing_m, elevation_m, current_angle
 
     # 角度 DMS
     deg_val = parse_float(form.txt_deg.Text, default=0.0, field_name=u"角度（度）")
@@ -332,54 +352,48 @@ def validate_inputs(form):
         raise ValueError(u"角度（秒）必須在 0–59.99 之間。")
 
     angle_decimal = dms_to_decimal(deg_val, min_val, sec_val)
-    direction_west = form.direction_west
-
-    return easting_m, northing_m, elevation_m, angle_decimal, direction_west
+    if angle_decimal > 180:
+        raise ValueError(u"專案北／真北角度不可超過 180°。")
+    angle_rad = math.radians(angle_decimal)
+    if form.direction_west:
+        angle_rad = -angle_rad
+    return easting_m, northing_m, elevation_m, angle_rad
 
 
 # ═══════════════════════════════════════════════════════════════════════════
 #  座標寫入
 # ═══════════════════════════════════════════════════════════════════════════
 
-def apply_project_position(doc, easting_m, northing_m, elevation_m,
-                           angle_decimal_deg, direction_west):
-    """
-    透過 ProjectLocation.SetProjectPosition() 設定 Shared Coordinates。
+def position_in_meters(position):
+    return (position.EastWest / METERS_TO_FEET,
+            position.NorthSouth / METERS_TO_FEET,
+            position.Elevation / METERS_TO_FEET)
 
-    角度符號規則（對應 Revit「Location and Site」對話框）：
-    ─────────────────────────────────────────────────────────
-    Revit UI：「Angle from Project North to True North」
-      West → Project North 在 True North 的東側
-             → 從 True North 到 Project North 是順時針（正東方向）
-             → ProjectPosition.Angle 取負值
-      East → Project North 在 True North 的西側
-             → 從 True North 到 Project North 是逆時針（正西方向）
-             → ProjectPosition.Angle 取正值
 
-    ★ 若現場測試後發現方向相反，只需交換下方兩行正負號即可。
-    """
-    easting_ft   = m_to_ft(easting_m)
-    northing_ft  = m_to_ft(northing_m)
-    elevation_ft = m_to_ft(elevation_m)
+def apply_project_position(project_location, control_point, easting_m, northing_m,
+                           elevation_m, angle_rad):
+    """將輸入座標指定給選取點，並向 Revit 核對讀回值後提交。"""
+    requested = (easting_m, northing_m, elevation_m)
+    position = ProjectPosition(m_to_ft(easting_m), m_to_ft(northing_m),
+                               m_to_ft(elevation_m), angle_rad)
 
-    angle_rad_abs = math.radians(abs(angle_decimal_deg))
+    with Transaction(doc, "Set TW97 Shared Coordinates") as transaction:
+        transaction.Start()
+        try:
+            project_location.SetProjectPosition(control_point, position)
+            doc.Regenerate()
+            actual = project_location.GetProjectPosition(control_point)
+            if any(abs(value - target) > 0.0005
+                   for value, target in zip(position_in_meters(actual), requested)):
+                raise ValueError(u"選取點的共享座標讀回值與輸入值不符。")
+            origin = project_location.GetProjectPosition(XYZ.Zero)
+        except Exception:
+            transaction.RollBack()
+            raise
+        if transaction.Commit() != TransactionStatus.Committed:
+            raise ValueError(u"Revit 未完成共享座標的提交。")
 
-    # ── 角度方向符號（★ 測試後可於此調整）────────────────────────────────
-    if direction_west:
-        angle_rad = -angle_rad_abs   # West → 負值
-    else:
-        angle_rad = +angle_rad_abs   # East → 正值
-
-    project_location = doc.ActiveProjectLocation
-
-    with Transaction(doc, "Set TW97 Shared Coordinates") as t:
-        t.Start()
-        # 以 Internal Origin（XYZ.Zero）為對應點，不移動模型幾何
-        pos = ProjectPosition(easting_ft, northing_ft, elevation_ft, angle_rad)
-        project_location.SetProjectPosition(XYZ.Zero, pos)
-        t.Commit()
-
-    return project_location.Name
+    return actual, origin
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -395,23 +409,20 @@ def decimal_to_dms_str(decimal_deg):
     return u'{}° {}\' {:.2f}"'.format(d, m, s)
 
 
-def show_result(easting_m, northing_m, elevation_m, angle_decimal_deg,
-                direction_west, location_name):
+def show_result(actual, origin, location_name):
     """跳出執行結果確認視窗。"""
-    dir_str = "West" if direction_west else "East"
-    dms_str = decimal_to_dms_str(angle_decimal_deg)
+    angle_deg = (math.degrees(actual.Angle) + 180.0) % 360.0 - 180.0
+    direction = "West" if angle_deg < 0 else "East"
+    dms_str = decimal_to_dms_str(angle_deg)
     msg = (
-        u"✔ 座標設定完成\n\n"
-        u"  Easting              : {:.3f} m\n"
-        u"  Northing             : {:.3f} m\n"
-        u"  Elevation            : {:.3f} m\n"
-        u"  Angle (Project→True) : {} {}\n"
-        u"  ProjectLocation      : {}\n\n"
-        u"⚠ 請用 Spot Coordinate 或 Survey Point 顯示值再次確認。"
-    ).format(
-        easting_m, northing_m, elevation_m,
-        dms_str, dir_str, location_name
-    )
+        u"共享座標設定完成（{}）\n\n".format(location_name)
+        + u"所選測量點（Revit 讀回值）\n"
+        + u"  E {:.3f} m    N {:.3f} m    Z {:.3f} m\n\n".format(
+            *position_in_meters(actual))
+        + u"Internal Origin（共享座標）\n"
+        + u"  E {:.3f} m    N {:.3f} m    Z {:.3f} m\n\n".format(
+            *position_in_meters(origin))
+        + u"專案北／真北角度  {} {}".format(dms_str, direction))
     WinForms.MessageBox.Show(
         msg,
         "Set TW97 Shared Coordinates",
@@ -425,41 +436,51 @@ def show_result(easting_m, northing_m, elevation_m, angle_decimal_deg,
 # ═══════════════════════════════════════════════════════════════════════════
 
 def main():
-    form = TW97InputForm()
-    result = form.ShowDialog()
-
-    if result != WinForms.DialogResult.OK:
-        script.exit()
-        return
-
+    snaps = (ObjectSnapTypes.Endpoints | ObjectSnapTypes.Intersections |
+             ObjectSnapTypes.Midpoints | ObjectSnapTypes.Points)
     try:
-        easting_m, northing_m, elevation_m, angle_dec, direction_west = validate_inputs(form)
-    except ValueError as ex:
+        control_point = uidoc.Selection.PickPoint(
+            snaps, u"請在目前工作平面鎖點選取已知測量點（Esc 取消）。")
+    except OperationCanceledException:
+        return
+    except InvalidOperationException:
         WinForms.MessageBox.Show(
-            str(ex),
-            u"輸入錯誤",
+            u"目前視圖無法在工作平面上選點。請切換到模型視圖，"
+            u"並設定通過測量點的工作平面後重試。",
+            u"無法選取測量點",
             WinForms.MessageBoxButtons.OK,
-            WinForms.MessageBoxIcon.Error
-        )
-        script.exit()
+            WinForms.MessageBoxIcon.Warning)
         return
 
+    project_location = doc.ActiveProjectLocation
+    current_angle = project_location.GetProjectPosition(XYZ.Zero).Angle
+    form = TW97InputForm(control_point)
     try:
-        location_name = apply_project_position(
-            doc, easting_m, northing_m, elevation_m, angle_dec, direction_west
-        )
+        while form.ShowDialog() == WinForms.DialogResult.OK:
+            try:
+                inputs = validate_inputs(form, current_angle)
+                break
+            except ValueError as ex:
+                WinForms.MessageBox.Show(
+                    ex.args[0], u"輸入錯誤", WinForms.MessageBoxButtons.OK,
+                    WinForms.MessageBoxIcon.Error)
+        else:
+            return
+    finally:
+        form.Dispose()
+
+    try:
+        actual, origin = apply_project_position(project_location, control_point, *inputs)
     except Exception as ex:
         WinForms.MessageBox.Show(
-            u"寫入 Revit 時發生錯誤：\n{}".format(str(ex)),
+            u"寫入 Revit 時發生錯誤：\n{}".format(ex),
             u"執行錯誤",
             WinForms.MessageBoxButtons.OK,
             WinForms.MessageBoxIcon.Error
         )
-        script.exit()
         return
 
-    show_result(easting_m, northing_m, elevation_m, angle_dec,
-                direction_west, location_name)
+    show_result(actual, origin, project_location.Name)
 
 
 if __name__ == "__main__":

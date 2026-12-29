@@ -15,7 +15,7 @@ from System.Text import Encoding
 __title__ = "Export Rhino\nDatums"
 __doc__ = u"依 Rhino 範本匯出目前 Revit 模型的 Grid 和 Level。"
 
-TEMPLATE = r"D:\mywork\Project-data\Modeling\Template_Grid and Layers set up\Rhino-Revit_Template.3dm"
+TEMPLATE = r"D:\mywork\Project-data\Modeling\Template_Grid and Layers set up\Rhino-Revit_Template_R03.3dm"
 FEET_TO_MM = 304.8
 ARC_TOLERANCE_FT = 1.0 / FEET_TO_MM
 SHARED = u"共享座標（真北與測量座標）"
@@ -166,7 +166,7 @@ def main():
         return
     axes, outlines = export_geometry(grids, levels, location)
     write_model(template, destination, axes, outlines)
-    forms.alert(u"已匯出 {} 條 Grid 多段線、{} 個 Level 外框。\n{}\n\n{}"
+    forms.alert(u"已匯出 {} 條 Grid 軸線、{} 個標高點及對應參考外框。\n{}\n\n{}"
                 .format(len(axes), len(outlines), coordinate_system, destination))
 
 
